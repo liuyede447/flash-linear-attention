@@ -5,8 +5,8 @@
 # For a list of all contributors, visit:
 #   https://github.com/fla-org/flash-linear-attention/graphs/contributors
 
-from .chunk import chunk_gated_delta_product
+from fla.ops.gated_delta_product.chunk import chunk_gated_delta_product
 
 __all__ = [
-    "chunk_gated_delta_product",
+    'chunk_gated_delta_product',
 ]
