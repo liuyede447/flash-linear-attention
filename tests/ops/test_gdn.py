@@ -17,10 +17,11 @@ from einops import repeat
 from fla import backends
 from fla.ops.common.chunk_o import chunk_bwd_dqkwg
 from fla.ops.gated_delta_rule import chunk_gated_delta_rule, fused_recurrent_gated_delta_rule
+from fla.ops.gated_delta_rule.chunk_bwd_wy import chunk_gated_delta_rule_bwd_wy
+from fla.ops.gated_delta_rule.chunk_fwd_wy import chunk_gated_delta_rule_fwd_wy
 from fla.ops.gated_delta_rule.fused_recurrent import FusedRecurrentFunction, fused_recurrent_gated_delta_rule_fwd
 from fla.ops.gated_delta_rule.gate import fused_gdn_gate, naive_gdn_gate
 from fla.ops.gated_delta_rule.naive import naive_recurrent_gated_delta_rule
-from fla.ops.gated_delta_rule.wy_fast import prepare_wy_repr_bwd, recompute_w_u_fwd
 from fla.utils import (
     IS_AMD,
     IS_INTEL_ALCHEMIST,
@@ -851,9 +852,11 @@ def test_chunk_varlen(
         ]
     ],
 )
-def test_chunk_disable_recompute(T, H, HV, K, V, cu_seqlens, state_v_first, use_gate_in_kernel, chunk_size, dtype, monkeypatch):
+def test_chunk_disable_recompute(
+    T, H, HV, K, V, cu_seqlens, state_v_first, use_gate_in_kernel, chunk_size, dtype, monkeypatch,
+):
     """Saved forward intermediates must give the same outputs and gradients as recomputing them."""
-    import fla.ops.gated_delta_rule.chunk as chunk_module
+    from fla.ops.gated_delta_rule import chunk_bwd as chunk_bwd_module
 
     torch.manual_seed(42)
     B = 1 if cu_seqlens is not None else 2
@@ -889,7 +892,7 @@ def test_chunk_disable_recompute(T, H, HV, K, V, cu_seqlens, state_v_first, use_
 
     def fail(**kwargs):
         raise AssertionError('disable_recompute=True must not recompute w and u')
-    monkeypatch.setattr(chunk_module, 'recompute_w_u_fwd', fail)
+    monkeypatch.setattr(chunk_bwd_module, 'chunk_gated_delta_rule_fwd_wy', fail)
     for name, ref, tri in zip(('o', 'ht', 'dq', 'dk', 'dv', 'dg', 'db', 'dh0', 'dA_log'), expected, run(True)):
         assert torch.equal(ref, tri), name
 
@@ -1250,9 +1253,9 @@ def test_gate(
     ],
 )
 @pytest.mark.skipif(IS_INTEL_ALCHEMIST, reason='Skipped on Intel Alchemist')
-def test_prepare_wy_repr_bwd_no_g(B: int, T: int, H: int, HV: int, D: int):
+def test_chunk_bwd_wy_no_g(B: int, T: int, H: int, HV: int, D: int):
     """
-    Regression for #862: prepare_wy_repr_bwd previously left b_dk uninitialized
+    Regression for #862: chunk_gated_delta_rule_bwd_wy previously left b_dk uninitialized
     and missed the dk-side contribution to db when g is None. With g=zeros, the
     USE_G=True path is exp(0)=1 throughout, so the no-g path must produce the
     same dk/dv/db. The public chunk_gated_delta_rule does not currently accept
@@ -1275,16 +1278,28 @@ def test_prepare_wy_repr_bwd_no_g(B: int, T: int, H: int, HV: int, D: int):
     A = torch.tril(A, diagonal=-1) + torch.eye(BT, dtype=dtype, device=device)
     A = A.permute(0, 1, 3, 2, 4).reshape(B, T, HV, BT).contiguous()
     # Forward smoke check that the no-g path also runs.
-    _, _ = recompute_w_u_fwd(k=k, v=v, beta=beta, A=A, g=None)
+    _, _ = chunk_gated_delta_rule_fwd_wy(k=k, v=v, beta=beta, A=A, g=None)
 
     dw = torch.randn(B, T, HV, D, dtype=dtype, device=device)
     du = torch.randn(B, T, HV, D, dtype=dtype, device=device)
 
-    dk_no_g, dv_no_g, db_no_g, dg_no_g = prepare_wy_repr_bwd(
-        k=k, v=v, beta=beta, A=A, dw=dw, du=du, g=None,
+    dk_no_g, dv_no_g, db_no_g, dg_no_g = chunk_gated_delta_rule_bwd_wy(
+        k=k,
+        v=v,
+        beta=beta,
+        g=None,
+        A=A,
+        dw=dw,
+        du=du,
     )
-    dk_zero_g, dv_zero_g, db_zero_g, dg_zero_g = prepare_wy_repr_bwd(
-        k=k, v=v, beta=beta, A=A, dw=dw, du=du, g=g_zero,
+    dk_zero_g, dv_zero_g, db_zero_g, dg_zero_g = chunk_gated_delta_rule_bwd_wy(
+        k=k,
+        v=v,
+        beta=beta,
+        g=g_zero,
+        A=A,
+        dw=dw,
+        du=du,
     )
 
     assert dg_no_g is None
@@ -1292,10 +1307,6 @@ def test_prepare_wy_repr_bwd_no_g(B: int, T: int, H: int, HV: int, D: int):
     assert_close('dv', dv_zero_g, dv_no_g, 1e-4)
     assert_close('db', db_zero_g, db_no_g, 1e-4)
 
-
-# ---------------------------------------------------------------------------
-# FlashQLA backend tests
-# ---------------------------------------------------------------------------
 
 _FLASH_QLA_AVAILABLE = importlib.util.find_spec("flash_qla") is not None
 # Backward is implemented on SM90/SM100/SM103 only, so the fwd+bwd parity tests stay gated on those.
@@ -1537,10 +1548,6 @@ def test_flash_qla_chunk_state_v_first(B, T, H, D, monkeypatch):
     assert_close("dh0", ref_dh0, tri_dh0.transpose(-1, -2), 0.0)
 
 
-# ---------------------------------------------------------------------------
-# FlashQLA verifier rejection tests
-# ---------------------------------------------------------------------------
-
 def test_flash_qla_verifier_rejects(monkeypatch):
     from fla.ops.gated_delta_rule.backends import flash_qla
     be = flash_qla.FlashQLABackend()
@@ -1690,3 +1697,26 @@ def test_chunk_bwd_tilelang_backend():
     expected = [(p.name, p.kind, p.default) for p in inspect.signature(chunk_bwd_dqkwg).parameters.values()]
     actual = [(p.name, p.kind, p.default) for p in inspect.signature(chunk_bwd_dqkwg_tilelang).parameters.values()]
     assert actual == expected
+
+
+@pytest.mark.skipif(backends._DISPATCH_DISABLED, reason='Backend dispatch was disabled before import')
+def test_triton_ascend_registration():
+    from fla.ops.common.backends.triton_ascend import gate as common_ascend_gate  # noqa: F401
+    from fla.ops.common.gate import chunk_gate_cumsum_bwd, chunk_gate_cumsum_fwd
+    from fla.ops.gated_delta_rule.backends import triton_ascend  # noqa: F401
+    from fla.ops.gated_delta_rule.chunk_bwd_wy import chunk_gated_delta_rule_bwd_wy, chunk_gated_delta_rule_bwd_wy_dqkg
+    from fla.ops.gated_delta_rule.chunk_fwd_intra import chunk_gated_delta_rule_fwd_intra
+    from fla.ops.gated_delta_rule.chunk_fwd_wy import chunk_gated_delta_rule_fwd_wy
+    from fla.ops.gated_delta_rule.gate import gdn_gate_bwd, gdn_gate_fwd
+
+    for op in (
+        chunk_gate_cumsum_fwd,
+        chunk_gate_cumsum_bwd,
+        gdn_gate_fwd,
+        gdn_gate_bwd,
+        chunk_gated_delta_rule_fwd_intra,
+        chunk_gated_delta_rule_fwd_wy,
+        chunk_gated_delta_rule_bwd_wy,
+        chunk_gated_delta_rule_bwd_wy_dqkg,
+    ):
+        assert 'triton_ascend' in backends._function_registries[inspect.unwrap(op)]._backends, op.__name__

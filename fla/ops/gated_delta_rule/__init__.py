@@ -11,12 +11,13 @@ from fla.ops.gated_delta_rule.fused_recurrent import fused_recurrent_gated_delta
 from fla.ops.gated_delta_rule.naive import naive_chunk_gated_delta_rule, naive_recurrent_gated_delta_rule
 
 __all__ = [
-    "chunk_gated_delta_rule", "chunk_gdn",
-    "fused_recurrent_gated_delta_rule", "fused_recurrent_gdn",
-    "naive_chunk_gated_delta_rule",
-    "naive_recurrent_gated_delta_rule",
+    'chunk_gated_delta_rule',
+    'chunk_gdn',
+    'fused_recurrent_gated_delta_rule',
+    'fused_recurrent_gdn',
+    'naive_chunk_gated_delta_rule',
+    'naive_recurrent_gated_delta_rule',
 ]
-
 
 from fla.ops.gated_delta_rule.backends import flash_qla  # noqa: F401
 
