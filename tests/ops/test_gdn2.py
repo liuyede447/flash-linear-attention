@@ -19,9 +19,9 @@ import triton
 
 from fla import backends
 from fla.ops.gdn2 import chunk_gdn2, fused_recurrent_gdn2, naive_recurrent_gdn2
+from fla.ops.gdn2.chunk_fwd_wy import chunk_gdn2_fwd_wy
 from fla.ops.gdn2.fused_recurrent import fused_recurrent_gdn2_fwd
 from fla.ops.gdn2.naive import naive_recurrent_gdn2_checkpointed
-from fla.ops.gdn2.wy_fast import recompute_w_u_fwd_gdn2
 from fla.ops.kda.gate import naive_kda_gate, naive_kda_lowerbound_gate
 from fla.utils import IS_AMD, IS_NPU, IS_NVIDIA, assert_close, device, device_platform, testing
 
@@ -621,7 +621,7 @@ def test_chunk_varlen(cu_seqlens, H, K, V, use_gate_in_kernel, dtype, state_v_fi
         pytest.param(name, case, dtype, -2.0, reason, id=f'{direction}-{case}-{dtype}')
         for direction, name in [
             ('fwd', 'chunk_gdn2_fwd_intra'),
-            ('bwd', 'chunk_gdn2_bwd_wy_dqkg_fused'),
+            ('bwd', 'chunk_gdn2_bwd_wy_dqkg'),
         ]
         for case, dtype, reason in [
             ('accept', torch.float16, None),
@@ -646,8 +646,8 @@ def test_chunk_varlen(cu_seqlens, H, K, V, use_gate_in_kernel, dtype, state_v_fi
 )
 def test_chunk_npu_verifier(name, case, dtype, lower_bound, reason):
     """Check dispatch metadata and the forward entry signature without requiring an NPU."""
-    from fla.ops.gdn2.backends.triton_ascend.chunk_bwd import chunk_gdn2_bwd_wy_dqkg_fused_verifier
-    from fla.ops.gdn2.backends.triton_ascend.chunk_intra import chunk_gdn2_fwd_intra_npu, chunk_gdn2_fwd_intra_verifier
+    from fla.ops.gdn2.backends.triton_ascend.chunk_bwd_wy import chunk_gdn2_bwd_wy_dqkg_verifier
+    from fla.ops.gdn2.backends.triton_ascend.chunk_fwd_intra import chunk_gdn2_fwd_intra_npu, chunk_gdn2_fwd_intra_verifier
 
     shape = (1, 1, 1, 257) if case == 'oversized_k' else (1, 22, 2, 64) if case == 'lower_bound' else (1,)
     tensor = Mock(spec=torch.Tensor, shape=shape, dtype=dtype)
@@ -672,7 +672,7 @@ def test_chunk_npu_verifier(name, case, dtype, lower_bound, reason):
     elif case in ('cu_seqlens', 'chunk_indices'):
         kwargs[case] = torch.tensor([0, 1], dtype=torch.int64)
     verifier = (chunk_gdn2_fwd_intra_verifier if name == 'chunk_gdn2_fwd_intra'
-                else chunk_gdn2_bwd_wy_dqkg_fused_verifier)
+                else chunk_gdn2_bwd_wy_dqkg_verifier)
     accepted, actual_reason = verifier(**kwargs)
     assert accepted == (reason is None)
     if reason is None:
@@ -708,9 +708,9 @@ def _wy_verifier_inputs():
         pytest.param('chunk_indices', 'shape [NT, 2]', id='reject-index-shape'),
     ],
 )
-def test_recompute_w_u_fwd_gdn2_npu_verifier_shapes(case, reason):
+def test_chunk_gdn2_fwd_wy_npu_verifier_shapes(case, reason):
     """Check the WY verifier's shape and indexing boundaries."""
-    from fla.ops.gdn2.backends.triton_ascend.wy_fast import recompute_w_u_fwd_gdn2_verifier
+    from fla.ops.gdn2.backends.triton_ascend.chunk_fwd_wy import chunk_gdn2_fwd_wy_verifier
 
     inputs = _wy_verifier_inputs()
     if case == 'oversized_k':
@@ -722,7 +722,7 @@ def test_recompute_w_u_fwd_gdn2_npu_verifier_shapes(case, reason):
         inputs['q'].shape = (1, 65, 2, 128)
     elif case == 'chunk_indices':
         inputs['chunk_indices'].shape = (2, 3)
-    accepted, actual_reason = recompute_w_u_fwd_gdn2_verifier(**inputs)
+    accepted, actual_reason = chunk_gdn2_fwd_wy_verifier(**inputs)
     assert accepted == (reason is None)
     if reason is None:
         assert actual_reason is None
@@ -740,9 +740,9 @@ def test_recompute_w_u_fwd_gdn2_npu_verifier_shapes(case, reason):
         pytest.param('missing_gk', 'requires gk', id='reject-missing-gk'),
     ],
 )
-def test_recompute_w_u_fwd_gdn2_npu_verifier_metadata(case, reason):
+def test_chunk_gdn2_fwd_wy_npu_verifier_metadata(case, reason):
     """Reject WY calls with unsupported device, dtype, or gate metadata."""
-    from fla.ops.gdn2.backends.triton_ascend.wy_fast import recompute_w_u_fwd_gdn2_verifier
+    from fla.ops.gdn2.backends.triton_ascend.chunk_fwd_wy import chunk_gdn2_fwd_wy_verifier
 
     inputs = _wy_verifier_inputs()
     if case == 'cpu':
@@ -756,13 +756,13 @@ def test_recompute_w_u_fwd_gdn2_npu_verifier_metadata(case, reason):
         inputs['cu_seqlens'].dtype = torch.float32
     elif case == 'missing_gk':
         inputs['gk'] = None
-    accepted, actual_reason = recompute_w_u_fwd_gdn2_verifier(**inputs)
+    accepted, actual_reason = chunk_gdn2_fwd_wy_verifier(**inputs)
     assert not accepted
     assert reason in actual_reason
 
 
 @pytest.mark.parametrize('mode', ['accepted', 'mixed', 'rejected', 'disabled'])
-def test_recompute_w_u_fwd_gdn2_npu_routing(mode, run_python):
+def test_chunk_gdn2_fwd_wy_npu_routing(mode, run_python):
     """Check public WY selection and fallback without launching accelerator kernels."""
     # the global disable flag is read at import; an in-process patch would miss that contract.
     run_python(
@@ -774,16 +774,16 @@ def test_recompute_w_u_fwd_gdn2_npu_routing(mode, run_python):
         import torch
 
         from fla import backends
-        from fla.ops.gdn2 import wy_fast
-        from fla.ops.gdn2.backends.triton_ascend import wy_fast as ascend_wy_fast
+        from fla.ops.gdn2 import chunk_fwd_wy
+        from fla.ops.gdn2.backends.triton_ascend import chunk_fwd_wy as ascend_chunk_fwd_wy
 
         mode = {mode!r}
-        entry = wy_fast.recompute_w_u_fwd_gdn2
+        entry = chunk_fwd_wy.chunk_gdn2_fwd_wy
         implementation = Mock(return_value=object())
-        verifier = Mock(wraps=ascend_wy_fast.recompute_w_u_fwd_gdn2_verifier)
+        verifier = Mock(wraps=ascend_chunk_fwd_wy.chunk_gdn2_fwd_wy_verifier)
         if mode == 'disabled':
             assert inspect.unwrap(entry) not in backends._function_registries
-            ascend_wy_fast.recompute_w_u_fwd_gdn2_npu = implementation
+            ascend_chunk_fwd_wy.chunk_gdn2_fwd_wy_npu = implementation
         else:
             registry = backends._function_registries[inspect.unwrap(entry)]
             candidate = registry._backends['triton_ascend']
@@ -802,7 +802,7 @@ def test_recompute_w_u_fwd_gdn2_npu_routing(mode, run_python):
         launcher = Mock()
         with (
             patch.object(backends.TritonAscendBackend, 'is_available', return_value=True),
-            patch.object(wy_fast, 'recompute_w_u_fwd_gdn2_kernel', new={{(1, 1): launcher}}),
+            patch.object(chunk_fwd_wy, 'chunk_gdn2_fwd_kernel_wy', new={{(1, 1): launcher}}),
         ):
             result = entry(**inputs)
         if mode in ('accepted', 'mixed'):
@@ -860,14 +860,14 @@ def test_fused_recurrent_npu_verifier(case, dtype, reason):
 @pytest.mark.parametrize('varlen', [False, True], ids=['dense', 'varlen'])
 def test_chunk_npu_launch_splits(varlen, monkeypatch):
     """Split launches must retain native-reference numerics and dispatch both leaf stages."""
-    from fla.ops.gdn2.backends.triton_ascend import chunk_intra
-    from fla.ops.gdn2.chunk_bwd import chunk_gdn2_bwd_wy_dqkg_fused
-    from fla.ops.gdn2.chunk_intra import chunk_gdn2_fwd_intra
+    from fla.ops.gdn2.backends.triton_ascend import chunk_fwd_intra
+    from fla.ops.gdn2.chunk_bwd_wy import chunk_gdn2_bwd_wy_dqkg
+    from fla.ops.gdn2.chunk_fwd_intra import chunk_gdn2_fwd_intra
 
     # exercise multiple launches and packed sequence boundaries with a small reference workload.
-    monkeypatch.setattr(chunk_intra, 'LAUNCH_BLOCK_BUDGET', 4)
+    monkeypatch.setattr(chunk_fwd_intra, 'LAUNCH_BLOCK_BUDGET', 4)
     fwd = backends._function_registries[inspect.unwrap(chunk_gdn2_fwd_intra)]._backends['triton_ascend']
-    bwd = backends._function_registries[inspect.unwrap(chunk_gdn2_bwd_wy_dqkg_fused)]._backends['triton_ascend']
+    bwd = backends._function_registries[inspect.unwrap(chunk_gdn2_bwd_wy_dqkg)]._backends['triton_ascend']
     fwd_spy = Mock(wraps=fwd.implementation)
     bwd_spy = Mock(wraps=bwd.implementation)
     monkeypatch.setattr(fwd, 'implementation', fwd_spy)
@@ -982,9 +982,9 @@ def test_layer(num_heads, num_v_heads, use_short_conv):
 
 def test_chunk_bwd_autotune_key():
     """Head dimensions must key autotuning so each geometry measures its own BK/BV tile configurations."""
-    from fla.ops.gdn2.chunk_bwd import chunk_gdn2_bwd_kernel_wy_dqkg_fused
+    from fla.ops.gdn2.chunk_bwd_wy import chunk_gdn2_bwd_kernel_wy_dqkg
 
-    tuner = _unwrap_autotuner(chunk_gdn2_bwd_kernel_wy_dqkg_fused)
+    tuner = _unwrap_autotuner(chunk_gdn2_bwd_kernel_wy_dqkg)
     assert list(tuner.keys) == ['BT', 'K', 'V', 'STATE_V_FIRST'], (
         f"unexpected autotune key {list(tuner.keys)}; it must carry K and V, "
         "the head dimensions that bound the swept BK/BV tiles"
@@ -1051,9 +1051,9 @@ def test_chunk_causality(T: int, P: int, H: int, K: int, V: int, bos: int, use_g
             dt_bias=dt_bias,
             scale=1.0,
             use_gate_in_kernel=use_gate_in_kernel,
+            cu_seqlens=cu_seqlens,
             safe_gate=True,
             lower_bound=-5.0 if use_gate_in_kernel else None,
-            cu_seqlens=cu_seqlens,
         )
         prefix = o[:, :bos + P]
         inputs = (q, k, v, gates, b, w) + ((A_log, dt_bias) if use_gate_in_kernel else ())
@@ -1309,11 +1309,11 @@ def _wy_reference(
         pytest.param("varlen", torch.bfloat16, 48, 32, True, torch.float32, id="varlen-fp32-a-bf16-inputs"),
     ],
 )
-def test_recompute_w_u_fwd_gdn2_npu(layout, dtype, K, V, has_q, a_dtype, monkeypatch):
+def test_chunk_gdn2_fwd_wy_npu(layout, dtype, K, V, has_q, a_dtype, monkeypatch):
     """The Ascend WY leaf must match its channel-wise Torch definition."""
     monkeypatch.setattr(testing, 'FLA_CI_ENV', False)
     # assert native dispatch because numerical parity also permits the generic fallback.
-    candidate = backends._function_registries[inspect.unwrap(recompute_w_u_fwd_gdn2)]._backends['triton_ascend']
+    candidate = backends._function_registries[inspect.unwrap(chunk_gdn2_fwd_wy)]._backends['triton_ascend']
     spy = Mock(wraps=candidate.implementation)
     monkeypatch.setattr(candidate, 'implementation', spy)
 
@@ -1341,7 +1341,7 @@ def test_recompute_w_u_fwd_gdn2_npu(layout, dtype, K, V, has_q, a_dtype, monkeyp
     if a_dtype is not None:
         ref_inputs = {name: tensor.float() if tensor is not None else None for name, tensor in ref_inputs.items()}
     expected = _wy_reference(**ref_inputs, spans=spans)
-    actual = recompute_w_u_fwd_gdn2(
+    actual = chunk_gdn2_fwd_wy(
         k=k,
         v=v,
         b=b,
@@ -1370,15 +1370,15 @@ def test_recompute_w_u_fwd_gdn2_npu(layout, dtype, K, V, has_q, a_dtype, monkeyp
         pytest.param(torch.float32, False, id='fp32-no-q'),
     ],
 )
-def test_recompute_w_u_fwd_gdn2_npu_large_offsets(dtype, has_q):
+def test_chunk_gdn2_fwd_wy_npu_large_offsets(dtype, has_q):
     """Compile value offsets beyond int32 without allocating or launching a huge tensor."""
     from triton.runtime.jit import MockTensor
 
-    from fla.ops.gdn2.backends.triton_ascend.wy_fast import recompute_w_u_fwd_gdn2_kernel_npu
+    from fla.ops.gdn2.backends.triton_ascend.chunk_fwd_wy import chunk_gdn2_fwd_kernel_wy_npu
     from fla.utils import ascend_compile_kwargs
 
     pointer = MockTensor(dtype)
-    compiled = recompute_w_u_fwd_gdn2_kernel_npu.fn.warmup(
+    compiled = chunk_gdn2_fwd_kernel_wy_npu.fn.warmup(
         q=pointer if has_q else None,
         k=pointer,
         qg=pointer if has_q else None,
@@ -1421,7 +1421,7 @@ def test_chunk_npu_compile_options():
     from triton.backends.ascend.compiler import AscendBackend
     from triton.runtime import driver
 
-    from fla.ops.gdn2.backends.triton_ascend.chunk_intra import INTER_COMPILE_KWARGS
+    from fla.ops.gdn2.backends.triton_ascend.chunk_fwd_intra import INTER_COMPILE_KWARGS
     from fla.utils import ascend_compile_kwargs
 
     backend = AscendBackend(driver.active.get_current_target())
@@ -1443,7 +1443,7 @@ def test_chunk_fwd_intra_grouped_npu(K, dtype, varlen, monkeypatch):
     """Check causal score rows and structural zeros across dense and ragged chunk tails."""
     monkeypatch.setattr(testing, 'FLA_CI_ENV', False)
     # causal consumers can mask missing upper-triangle stores, so inspect the score buffers directly.
-    from fla.ops.gdn2.backends.triton_ascend.chunk_intra import (
+    from fla.ops.gdn2.backends.triton_ascend.chunk_fwd_intra import (
         chunk_gdn2_fwd_kernel_intra_grouped_npu,
         launch_diag_kernel,
     )
@@ -1520,19 +1520,19 @@ def test_chunk_fwd_intra_grouped_npu(K, dtype, varlen, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ('store_qg', 'expected'),
+    ('output_qg', 'expected'),
     [
         pytest.param(True, [(64, 128), (16, 32), (64, 128)], id='q-enabled'),
         pytest.param(False, [(128, 128), (32, 32), (128, 128)], id='q-absent'),
     ],
 )
-def test_recompute_w_u_fwd_gdn2_ub_budget(store_qg, expected, monkeypatch):
+def test_chunk_gdn2_fwd_wy_ub_budget(output_qg, expected, monkeypatch):
     """Check tile selection and cache isolation across simulated UB capacities."""
-    from fla.ops.gdn2.backends.triton_ascend.wy_fast import _get_fwd_tiles
+    from fla.ops.gdn2.backends.triton_ascend.chunk_fwd_wy import _get_fwd_tiles
     from fla.utils import ascend_ub_manager
 
     plans = []
     for capacity in (192 * 1024 * 8, 64 * 1024 * 8, 192 * 1024 * 8):
         monkeypatch.setattr(ascend_ub_manager, '_ub_manager', ascend_ub_manager.UBManager(capacity))
-        plans.append(_get_fwd_tiles(64, 256, 512, store_qg=store_qg, ub_capacity_bits=capacity))
+        plans.append(_get_fwd_tiles(64, 256, 512, output_qg=output_qg, ub_capacity_bits=capacity))
     assert plans == expected

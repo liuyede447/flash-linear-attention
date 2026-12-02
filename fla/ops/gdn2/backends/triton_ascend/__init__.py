@@ -22,7 +22,7 @@ _MAX_FWD_INTRA_BK = 256
 class TritonAscendGDN2Backend(BaseBackend):
     """Ascend NPU backend for GDN-2 kernels."""
 
-    backend_type = "triton_ascend"
+    backend_type = 'triton_ascend'
     package_name = None
     env_var = None
     priority = 0
@@ -59,18 +59,18 @@ class TritonAscendGDN2Backend(BaseBackend):
             )
         float_tensors = (q, k, v, gk, b, w_gate)
         tensors = (*float_tensors, *(t for t in (cu_seqlens, chunk_indices) if t is not None))
-        if any(t.device.type != "npu" for t in tensors):
-            return False, "GDN-2 Ascend intra requires NPU tensors"
+        if any(t.device.type != 'npu' for t in tensors):
+            return False, 'GDN-2 Ascend intra requires NPU tensors'
         supported = (torch.float16, torch.bfloat16, torch.float32)
         if any(t.dtype not in supported for t in float_tensors):
-            return False, "GDN-2 Ascend intra received an unsupported dtype"
+            return False, 'GDN-2 Ascend intra received an unsupported dtype'
         return True, None
 
     def chunk_gdn2_fwd_intra(self, *args, **kwargs):
-        from fla.ops.gdn2.backends.triton_ascend.chunk_intra import chunk_gdn2_fwd_intra_npu
+        from fla.ops.gdn2.backends.triton_ascend.chunk_fwd_intra import chunk_gdn2_fwd_intra_npu
         return chunk_gdn2_fwd_intra_npu(*args, **kwargs)
 
-    def chunk_gdn2_bwd_wy_dqkg_fused_verifier(
+    def chunk_gdn2_bwd_wy_dqkg_verifier(
         self,
         q: torch.Tensor,
         k: torch.Tensor,
@@ -95,16 +95,16 @@ class TritonAscendGDN2Backend(BaseBackend):
             return False, f"GDN-2 Ascend backward requires chunk_size=64, got {chunk_size}"
         float_tensors = (q, k, v, v_new, g, b, w_gate, A, h, do, dh, dv)
         tensors = (*float_tensors, *(t for t in (cu_seqlens, chunk_indices) if t is not None))
-        if any(t.device.type != "npu" for t in tensors):
-            return False, "GDN-2 Ascend backward requires NPU tensors"
+        if any(t.device.type != 'npu' for t in tensors):
+            return False, 'GDN-2 Ascend backward requires NPU tensors'
         supported = (torch.float16, torch.bfloat16, torch.float32)
         if any(t.dtype not in supported for t in float_tensors):
-            return False, "GDN-2 Ascend backward received an unsupported dtype"
+            return False, 'GDN-2 Ascend backward received an unsupported dtype'
         return True, None
 
-    def chunk_gdn2_bwd_wy_dqkg_fused(self, *args, **kwargs):
-        from fla.ops.gdn2.backends.triton_ascend.chunk_bwd import chunk_gdn2_bwd_wy_dqkg_fused_npu
-        return chunk_gdn2_bwd_wy_dqkg_fused_npu(*args, **kwargs)
+    def chunk_gdn2_bwd_wy_dqkg(self, *args, **kwargs):
+        from fla.ops.gdn2.backends.triton_ascend.chunk_bwd_wy import chunk_gdn2_bwd_wy_dqkg_npu
+        return chunk_gdn2_bwd_wy_dqkg_npu(*args, **kwargs)
 
     def fused_recurrent_gdn2_fwd_verifier(
         self,
@@ -157,4 +157,9 @@ class TritonAscendGDN2Backend(BaseBackend):
         return fused_recurrent_gdn2_fwd_npu(*args, **kwargs)
 
 
-from fla.ops.gdn2.backends.triton_ascend import chunk_bwd, chunk_intra, fused_recurrent, wy_fast  # noqa: E402, F401
+from fla.ops.gdn2.backends.triton_ascend import (  # noqa: E402, F401
+    chunk_bwd_wy,
+    chunk_fwd_intra,
+    chunk_fwd_wy,
+    fused_recurrent,
+)

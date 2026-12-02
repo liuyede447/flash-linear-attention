@@ -19,8 +19,8 @@ from fla.ops.common.backends.triton_ascend.chunk_delta_h import (
     need_dma_mask,
     time_axis_needs_mask,
 )
-from fla.ops.gdn2.chunk_intra import chunk_gdn2_fwd_intra
-from fla.ops.gdn2.wy_fast import recompute_w_u_fwd_gdn2
+from fla.ops.gdn2.chunk_fwd_intra import chunk_gdn2_fwd_intra
+from fla.ops.gdn2.chunk_fwd_wy import chunk_gdn2_fwd_wy
 from fla.ops.utils import prepare_chunk_indices
 from fla.ops.utils.op import exp2
 from fla.ops.utils.triton_ascend.addressing import mload, mstore, token_rows
@@ -597,11 +597,11 @@ def chunk_gdn2_fwd_intra_verifier(
         )
     float_tensors = (q, k, v, gk, b, w_gate)
     tensors = (*float_tensors, *(t for t in (cu_seqlens, chunk_indices) if t is not None))
-    if any(t.device.type != "npu" for t in tensors):
-        return False, "GDN-2 Ascend intra requires NPU tensors"
+    if any(t.device.type != 'npu' for t in tensors):
+        return False, 'GDN-2 Ascend intra requires NPU tensors'
     supported = (torch.float16, torch.bfloat16, torch.float32)
     if any(t.dtype not in supported for t in float_tensors):
-        return False, "GDN-2 Ascend intra received an unsupported dtype"
+        return False, 'GDN-2 Ascend intra received an unsupported dtype'
     return True, None
 
 
@@ -643,10 +643,10 @@ def chunk_gdn2_fwd_intra_npu(
             w_gate=_pad_dense_tail_tokens(w_gate, T_pad),
             scale=scale,
             chunk_size=BT,
+            chunk_indices=chunk_indices,
             safe_gate=safe_gate,
             lower_bound=lower_bound,
             disable_recompute=disable_recompute,
-            chunk_indices=chunk_indices,
         )
         return tuple(x[:, :T].contiguous() if x is not None else None for x in outputs)
     BC = SUB_CHUNK_SIZE
@@ -682,7 +682,6 @@ def chunk_gdn2_fwd_intra_npu(
             nt=NT,
             nc=NC,
             bh_total=B * H,
-            sync_stream=sync_stream if sync_each_launch else None,
             kernel_kwargs=dict(
                 q=q_intra,
                 k=k_intra,
@@ -708,6 +707,7 @@ def chunk_gdn2_fwd_intra_npu(
                 NC_OFFSET=0,
                 BH_OFFSET=0,
             ),
+            sync_stream=sync_stream if sync_each_launch else None,
         )
         if not sync_each_launch and row_group == 0:
             # CANN can stall when the two grouped row kernels are queued together.
@@ -784,7 +784,7 @@ def chunk_gdn2_fwd_intra_npu(
             BH_OFFSET=0,
         ),
     )
-    w, u, qg, kg = recompute_w_u_fwd_gdn2(
+    w, u, qg, kg = chunk_gdn2_fwd_wy(
         k=k,
         v=v,
         b=b,

@@ -11,10 +11,10 @@ from fla.ops.gdn2.fused_recurrent import fused_recurrent_gdn2
 from fla.ops.gdn2.naive import naive_chunk_gdn2, naive_recurrent_gdn2
 
 __all__ = [
-    "chunk_gdn2",
-    "fused_recurrent_gdn2",
-    "naive_chunk_gdn2",
-    "naive_recurrent_gdn2",
+    'chunk_gdn2',
+    'fused_recurrent_gdn2',
+    'naive_chunk_gdn2',
+    'naive_recurrent_gdn2',
 ]
 
 
